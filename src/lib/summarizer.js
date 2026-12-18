@@ -137,9 +137,16 @@ function parseReply(text) {
 async function summarizeTranscript(transcript) {
   const message = await anthropic.messages.create({
     model: config.anthropic.model,
-    max_tokens: 1000,
+    // A ceiling for thinking plus the reply: Sonnet 5.5 thinks by default.
+    max_tokens: 8000,
     messages: [{ role: "user", content: `${PROMPT}${transcript}` }]
   });
+
+  // A cut-off or refused reply must never be saved or sent. Throwing leaves the
+  // meeting unchecked, so the next run tries it again.
+  if (message.stop_reason !== "end_turn") {
+    throw new Error(`Summary reply did not finish (stop_reason: ${message.stop_reason})`);
+  }
 
   const text = message.content
     .filter(block => block.type === "text")
