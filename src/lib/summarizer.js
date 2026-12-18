@@ -138,7 +138,7 @@ async function summarizeTranscript(transcript) {
   const message = await anthropic.messages.create({
     model: config.anthropic.model,
     // A ceiling for thinking plus the reply: Sonnet 5.5 thinks by default.
-    max_tokens: 8000,
+    max_tokens: 12000,
     messages: [{ role: "user", content: `${PROMPT}${transcript}` }]
   });
 
