@@ -232,15 +232,42 @@ async function sendRecapEmail(meeting, artifacts, summary, homework, title) {
   // The student's parent is CC'd and shared the same files. Anyone already in
   // To (a parent who is also the student's or mentor's address) is left out.
   // Meetings dated before PARENT_CC_FROM_DATE are emailed without a parent.
-  const parents = isBefore(meeting, config.parentCc.fromDate)
-    ? []
-    : await fetchParentRecipients(meeting.student_id);
+  const beforeCutoff = isBefore(meeting, config.parentCc.fromDate);
+
+  const parents = beforeCutoff ? [] : await fetchParentRecipients(meeting.student_id);
 
   const toAddresses = new Set(emails.map(email => email.toLowerCase()));
 
   const ccEmails = parents
     .map(parent => parent.email)
     .filter(email => !toAddresses.has(email.toLowerCase()));
+
+  logger.info("cc list built", {
+    meetingId: meeting.id,
+    studentId: meeting.student_id,
+    parentEmails: parents.map(parent => parent.email),
+    to: emails,
+    cc: ccEmails
+  });
+
+  if (beforeCutoff) {
+    logger.info("no parent in cc: meeting is before PARENT_CC_FROM_DATE", {
+      meetingId: meeting.id,
+      meetingDate: meeting.meeting_date,
+      fromDate: config.parentCc.fromDate
+    });
+  } else if (parents.length === 0) {
+    // Almost always missing data: fix the student's group or add the parent.
+    logger.warn("no parent in cc: none found for this student", {
+      meetingId: meeting.id,
+      studentId: meeting.student_id
+    });
+  } else if (ccEmails.length === 0) {
+    logger.info("no parent in cc: parent address is already in To", {
+      meetingId: meeting.id,
+      studentId: meeting.student_id
+    });
+  }
 
   const fileIds = [
     ...artifacts.transcriptDocs.map(doc => doc.fileId),
@@ -263,6 +290,29 @@ async function sendRecapEmail(meeting, artifacts, summary, homework, title) {
     subject: buildSubject(title),
     body
   });
+
+  if (result.sent) {
+    const accepted = result.accepted || [];
+    const delivered = new Set(accepted.map(email => email.toLowerCase()));
+    const ccMissing = ccEmails.filter(email => !delivered.has(email.toLowerCase()));
+
+    const details = {
+      meetingId: meeting.id,
+      messageId: result.messageId,
+      to: emails,
+      cc: ccEmails,
+      parsed: result.parsed || [],
+      accepted,
+      rejected: result.rejected || []
+    };
+
+    logger.info("recap email sent", details);
+
+    // The address was unreadable (dropped while parsing) or the server refused it.
+    if (ccMissing.length > 0) {
+      logger.warn("cc address not accepted", { ...details, ccMissing });
+    }
+  }
 
   await markMeetingNotified(
     meeting.id,
@@ -514,4 +564,4 @@ async function runOnce() {
   return { ...counts, retries };
 }
 
-module.exports = { runOnce, processMeeting, retryNotifications };
+module.exports = { runOnce, processMeeting, retryNotifications, occurrenceWindow };

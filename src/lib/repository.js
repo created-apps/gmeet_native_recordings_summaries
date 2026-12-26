@@ -267,44 +267,11 @@ async function fetchRecipients(userIds) {
     }));
 }
 
-/**
- * The parent(s) of one student: users with role 'parent' in the student's own
- * group. The student's users.group_id is used, not meetings.group_id, because the
- * two differ on some meetings and the parent is linked to the user. Parents with
- * no email, and repeated addresses, are dropped; a student with no group has none.
- */
-async function fetchParentRecipients(studentId) {
-  if (!studentId) {
-    return [];
-  }
-
-  const { data: student, error: studentError } = await supabase
-    .from("users")
-    .select("group_id")
-    .eq("id", studentId)
-    .maybeSingle();
-
-  if (studentError) {
-    throw new Error(`Failed to fetch student ${studentId}: ${studentError.message}`);
-  }
-
-  if (!student || !student.group_id) {
-    return [];
-  }
-
-  const { data, error } = await supabase
-    .from("users")
-    .select("id, name, email")
-    .eq("group_id", student.group_id)
-    .eq("role", "parent");
-
-  if (error) {
-    throw new Error(`Failed to fetch parents for ${studentId}: ${error.message}`);
-  }
-
+/** Parent rows as recipients: no-email rows and repeated addresses are dropped. */
+function toParentRecipients(rows) {
   const seen = new Set();
 
-  return (data || [])
+  return (rows || [])
     .filter(user => user.email)
     .map(user => ({
       id: user.id,
@@ -322,6 +289,152 @@ async function fetchParentRecipients(studentId) {
 
       return true;
     });
+}
+
+/**
+ * Fallback for fetchParentRecipients, through user_group_memberships. A users row
+ * holds one group_id, so a parent of two students is only linked to one of them
+ * there, and a student's own group_id is sometimes left empty. The memberships
+ * table holds every link.
+ *
+ * Looks in the student's own group, or in the groups they are a student member of
+ * when they have none. A group with any other student in it is ignored: the parent
+ * there may belong to the other family, and a recap must never reach them.
+ */
+async function fetchParentsByMembership(studentId, ownGroupId) {
+  let groupIds = ownGroupId ? [ownGroupId] : [];
+
+  if (!ownGroupId) {
+    const { data, error } = await supabase
+      .from("user_group_memberships")
+      .select("group_id")
+      .eq("user_id", studentId)
+      .eq("role", "student");
+
+    if (error) {
+      throw new Error(`Failed to fetch memberships for ${studentId}: ${error.message}`);
+    }
+
+    groupIds = [...new Set((data || []).map(row => row.group_id).filter(Boolean))];
+  }
+
+  if (groupIds.length === 0) {
+    return [];
+  }
+
+  const { data: members, error: membersError } = await supabase
+    .from("user_group_memberships")
+    .select("user_id, group_id, role")
+    .in("group_id", groupIds);
+
+  if (membersError) {
+    throw new Error(`Failed to fetch group members for ${studentId}: ${membersError.message}`);
+  }
+
+  const shared = new Set(
+    (members || [])
+      .filter(member => member.role === "student" && member.user_id !== studentId)
+      .map(member => member.group_id)
+  );
+
+  const parentIds = [
+    ...new Set(
+      (members || [])
+        .filter(member => member.role === "parent" && !shared.has(member.group_id))
+        .map(member => member.user_id)
+    )
+  ];
+
+  if (parentIds.length === 0) {
+    return [];
+  }
+
+  const { data: parents, error: parentsError } = await supabase
+    .from("users")
+    .select("id, name, email")
+    .in("id", parentIds)
+    .eq("role", "parent");
+
+  if (parentsError) {
+    throw new Error(`Failed to fetch parents for ${studentId}: ${parentsError.message}`);
+  }
+
+  return toParentRecipients(parents);
+}
+
+/**
+ * The parent(s) of one student: users with role 'parent' in the student's own
+ * group. The student's users.group_id is used, not meetings.group_id, because the
+ * two differ on some meetings and the parent is linked to the user. Parents with
+ * no email, and repeated addresses, are dropped. Only when that finds nobody is
+ * user_group_memberships tried (see fetchParentsByMembership).
+ */
+async function fetchParentRecipients(studentId) {
+  if (!studentId) {
+    return [];
+  }
+
+  const { data: student, error: studentError } = await supabase
+    .from("users")
+    .select("group_id")
+    .eq("id", studentId)
+    .maybeSingle();
+
+  if (studentError) {
+    throw new Error(`Failed to fetch student ${studentId}: ${studentError.message}`);
+  }
+
+  // One line per lookup, whatever the outcome. parentRows higher than the number
+  // of emails means a parent was found but has no (or a repeated) address.
+  const logResult = (source, parentRows, parents) =>
+    logger.info("parent lookup result", {
+      studentId,
+      studentFound: Boolean(student),
+      studentGroupId: student?.group_id ?? null,
+      source,
+      parentRows,
+      parentEmails: parents.map(parent => parent.email)
+    });
+
+  let parentRows = 0;
+
+  if (!student) {
+    logResult("none", parentRows, []);
+
+    return [];
+  }
+
+  if (student.group_id) {
+    const { data, error } = await supabase
+      .from("users")
+      .select("id, name, email")
+      .eq("group_id", student.group_id)
+      .eq("role", "parent");
+
+    if (error) {
+      throw new Error(`Failed to fetch parents for ${studentId}: ${error.message}`);
+    }
+
+    const parents = toParentRecipients(data);
+
+    parentRows = (data || []).length;
+
+    if (parents.length > 0) {
+      logResult("users.group_id", parentRows, parents);
+
+      return parents;
+    }
+  }
+
+  const parents = await fetchParentsByMembership(studentId, student.group_id);
+
+  if (parents.length > 0) {
+    logResult("user_group_memberships", parents.length, parents);
+  } else {
+    logResult("none", parentRows, parents);
+  }
+
+  return parents;
 }
 
 async function markMeetingNotified(meetingId, errorMessage) {

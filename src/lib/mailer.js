@@ -42,7 +42,15 @@ async function sendSummaryEmail({ to, cc = [], subject, body }) {
     html: body.html
   });
 
-  return { sent: true, messageId: info.messageId };
+  // parsed: To and Cc as nodemailer understood them, which is who the mail server
+  // was asked to deliver to. An address it cannot read is missing here.
+  return {
+    sent: true,
+    messageId: info.messageId,
+    parsed: info.envelope?.to || [],
+    accepted: info.accepted || [],
+    rejected: info.rejected || []
+  };
 }
 
 module.exports = { buildEmail, buildSubject, sendSummaryEmail };
