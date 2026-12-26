@@ -234,7 +234,7 @@ async function sendRecapEmail(meeting, artifacts, summary, homework, title) {
   // Meetings dated before PARENT_CC_FROM_DATE are emailed without a parent.
   const beforeCutoff = isBefore(meeting, config.parentCc.fromDate);
 
-  const parents = beforeCutoff ? [] : await fetchParentRecipients(meeting.student_id);
+  const parents = beforeCutoff ? [] : await fetchParentRecipients(meeting.student_id, meeting.id);
 
   const toAddresses = new Set(emails.map(email => email.toLowerCase()));
 
@@ -256,13 +256,8 @@ async function sendRecapEmail(meeting, artifacts, summary, homework, title) {
       meetingDate: meeting.meeting_date,
       fromDate: config.parentCc.fromDate
     });
-  } else if (parents.length === 0) {
-    // Almost always missing data: fix the student's group or add the parent.
-    logger.warn("no parent in cc: none found for this student", {
-      meetingId: meeting.id,
-      studentId: meeting.student_id
-    });
-  } else if (ccEmails.length === 0) {
+  } else if (parents.length > 0 && ccEmails.length === 0) {
+    // Finding no parent at all is logged by fetchParentRecipients, with the reason.
     logger.info("no parent in cc: parent address is already in To", {
       meetingId: meeting.id,
       studentId: meeting.student_id

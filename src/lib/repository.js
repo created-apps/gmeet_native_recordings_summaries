@@ -2,6 +2,8 @@ const { supabase } = require("./supabase");
 const { config } = require("./config");
 const logger = require("./logger");
 
+const SIRENS = "\u{1F6A8}".repeat(3);
+
 const MEETING_COLUMNS = [
   "id",
   "student_id",
@@ -359,7 +361,7 @@ async function fetchParentsByMembership(studentId, ownGroupId) {
     throw new Error(`Failed to fetch parents for ${studentId}: ${parentsError.message}`);
   }
 
-  return toParentRecipients(parents);
+  return parents || [];
 }
 
 /**
@@ -368,12 +370,35 @@ async function fetchParentsByMembership(studentId, ownGroupId) {
  * two differ on some meetings and the parent is linked to the user. Parents with
  * no email, and repeated addresses, are dropped. Only when that finds nobody is
  * user_group_memberships tried (see fetchParentsByMembership).
+ *
+ * Coming back with nobody is logged loudly, with the reason. meetingId is only for
+ * that log line.
  */
-async function fetchParentRecipients(studentId) {
+async function fetchParentRecipients(studentId, meetingId) {
   if (!studentId) {
+    logParentFailure("MEETING HAS NO STUDENT", { meetingId, studentId: null });
+
     return [];
   }
 
+  try {
+    return await lookUpParents(studentId, meetingId);
+  } catch (error) {
+    logParentFailure("DATABASE ERROR", { meetingId, studentId, error: error.message });
+
+    throw error;
+  }
+}
+
+/** Kept in capitals with sirens so it stands out while scrolling the logs. */
+function logParentFailure(reason, details) {
+  logger.error(
+    `${SIRENS} PARENT RETRIEVAL FAILED FROM SYNC DB: ${reason} ${SIRENS}`,
+    { reason, ...details }
+  );
+}
+
+async function lookUpParents(studentId, meetingId) {
   const { data: student, error: studentError } = await supabase
     .from("users")
     .select("group_id")
@@ -400,6 +425,7 @@ async function fetchParentRecipients(studentId) {
 
   if (!student) {
     logResult("none", parentRows, []);
+    logParentFailure("STUDENT NOT FOUND", { meetingId, studentId });
 
     return [];
   }
@@ -426,13 +452,28 @@ async function fetchParentRecipients(studentId) {
     }
   }
 
-  const parents = await fetchParentsByMembership(studentId, student.group_id);
+  const memberRows = await fetchParentsByMembership(studentId, student.group_id);
+  const parents = toParentRecipients(memberRows);
 
   if (parents.length > 0) {
-    logResult("user_group_memberships", parents.length, parents);
-  } else {
-    logResult("none", parentRows, parents);
+    logResult("user_group_memberships", memberRows.length, parents);
+
+    return parents;
   }
+
+  parentRows = Math.max(parentRows, memberRows.length);
+
+  logResult("none", parentRows, parents);
+
+  let reason = "NO PARENT IN GROUP";
+
+  if (parentRows > 0) {
+    reason = "PARENT HAS NO EMAIL";
+  } else if (!student.group_id) {
+    reason = "STUDENT HAS NO GROUP";
+  }
+
+  logParentFailure(reason, { meetingId, studentId, studentGroupId: student.group_id ?? null });
 
   return parents;
 }
